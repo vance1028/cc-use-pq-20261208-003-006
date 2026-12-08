@@ -1,0 +1,39 @@
+# Refined cross-section of rack.plan: same specimen, materials and calendar
+# on a doubled mesh for continuing after a coarse screening phase.
+thermal-plan 1
+mesh 48 32 0.48 0.32 0.03
+step 1500
+zone pack 0 36 0 32 2.1 1.1 1650000 301 301.35
+zone case 36 48 0 32 16 12 2200000 296 311
+patch west_panel west 0 32
+patch rail east 0 32
+patch floor_pack south 0 36
+patch floor_case south 36 48
+patch roof north 0 48
+phase ramp 8000
+power pack 147000
+power case 2000
+edge west_panel insulated
+edge rail temperature 294
+edge floor_pack flux 40
+edge floor_case insulated
+edge roof convection 295 6
+end
+phase hold 19500
+power pack 93000
+power case 1000
+edge west_panel convection 291 35
+edge rail temperature 294
+edge floor_pack insulated
+edge floor_case flux -70
+edge roof convection 295 6
+end
+phase settle 22000
+power pack 0
+power case 0
+edge west_panel convection 291 35
+edge rail convection 294 18
+edge floor_pack insulated
+edge floor_case insulated
+edge roof convection 295 6
+end

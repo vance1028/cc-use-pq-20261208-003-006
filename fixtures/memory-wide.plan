@@ -1,0 +1,24 @@
+# Same specimen as memory.plan with the aspect ratio of the mesh transposed;
+# the cell count stays at the supported ceiling for migration acceptance.
+thermal-plan 1
+mesh 1024 256 1.28 1.28 0.025
+step 250
+zone slab 0 1024 0 256 8 6 2000000 300 315
+patch west west 0 256
+patch east east 0 256
+patch south south 0 1024
+patch north north 0 1024
+phase load 700
+power slab 34000
+edge west convection 290 29
+edge east temperature 297
+edge south flux 700
+edge north insulated
+end
+phase coast 950
+power slab 0
+edge west convection 290 29
+edge east flux -300
+edge south insulated
+edge north temperature 299
+end

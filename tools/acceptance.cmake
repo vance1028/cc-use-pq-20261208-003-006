@@ -1,14 +1,20 @@
-# Exercise the same multi-boundary workload with separate ASan and Release builds.
+# Exercise the same multi-boundary workload with separate ASan and Release builds,
+# then migrate the stopped run onto a different full-ceiling mesh and continue.
 cmake_minimum_required(VERSION 3.16)
-if(NOT DEFINED RELEASE OR NOT DEFINED SANITIZED OR NOT DEFINED CASE OR NOT DEFINED OUTPUT_ROOT)
-    message(FATAL_ERROR "RELEASE, SANITIZED, CASE and OUTPUT_ROOT are required")
+if(NOT DEFINED RELEASE OR NOT DEFINED SANITIZED OR NOT DEFINED CASE OR NOT DEFINED WIDE_CASE OR
+   NOT DEFINED OUTPUT_ROOT)
+    message(FATAL_ERROR "RELEASE, SANITIZED, CASE, WIDE_CASE and OUTPUT_ROOT are required")
 endif()
 file(MAKE_DIRECTORY "${OUTPUT_ROOT}")
 foreach(build RELEASE SANITIZED)
     set(output "${OUTPUT_ROOT}/${build}")
-    if(EXISTS "${output}")
-        message(FATAL_ERROR "Use a fresh acceptance output directory")
-    endif()
+    set(partial "${OUTPUT_ROOT}/${build}-partial")
+    set(remapped "${OUTPUT_ROOT}/${build}-remapped")
+    foreach(dir "${output}" "${partial}" "${remapped}")
+        if(EXISTS "${dir}")
+            message(FATAL_ERROR "Use a fresh acceptance output directory")
+        endif()
+    endforeach()
     set(flags)
     if(build STREQUAL "RELEASE")
         list(APPEND flags --peak-rss)
@@ -34,4 +40,36 @@ foreach(build RELEASE SANITIZED)
             message(FATAL_ERROR "${build} missing expected boundary transfer: ${record}")
         endif()
     endforeach()
+
+    # Stop after the first phase, migrate to the transposed mesh at the same
+    # cell ceiling, and finish the calendar there.
+    execute_process(COMMAND "${${build}}" "${CASE}" --output "${partial}" --stop-after load
+        RESULT_VARIABLE code OUTPUT_VARIABLE result ERROR_VARIABLE failure TIMEOUT 45)
+    if(NOT code EQUAL 0 OR NOT result MATCHES "completed_phases=1 time_ms=700 cells=262144")
+        message(FATAL_ERROR "${build} partial workload failed: ${code}\n${result}\n${failure}")
+    endif()
+    execute_process(COMMAND "${${build}}" "${WIDE_CASE}" --output "${remapped}"
+        --migrate "${CASE}" --resume "${partial}/checkpoint.txt" ${flags}
+        RESULT_VARIABLE code OUTPUT_VARIABLE result ERROR_VARIABLE failure TIMEOUT 45)
+    if(NOT code EQUAL 0 OR NOT result MATCHES "completed_phases=2 time_ms=1650 cells=262144")
+        message(FATAL_ERROR "${build} migrated workload failed: ${code}\n${result}\n${failure}")
+    endif()
+    if(build STREQUAL "RELEASE")
+        if(NOT result MATCHES "peak_rss_KiB=([0-9]+)")
+            message(FATAL_ERROR "Migrated release workload must report Linux peak resident memory")
+        endif()
+        if(CMAKE_MATCH_1 GREATER 98304)
+            message(FATAL_ERROR "Migrated release peak RSS exceeded the 96 MiB budget")
+        endif()
+    endif()
+    message(STATUS "${build} migrated ${result}")
+    file(READ "${remapped}/migration.csv" migration)
+    if(NOT migration MATCHES "512x512,1024x256,1,slab,")
+        message(FATAL_ERROR "${build} missing migration audit at the cell ceiling")
+    endif()
+    file(READ "${remapped}/summary.csv" summary)
+    if(NOT summary MATCHES "load,0,700,slab,3," OR NOT summary MATCHES ",512x512" OR
+       NOT summary MATCHES "coast,700,1650,slab,4," OR NOT summary MATCHES ",1024x256")
+        message(FATAL_ERROR "${build} era mesh tags missing after migration")
+    endif()
 endforeach()

@@ -1,5 +1,6 @@
 #include "audit/report.hpp"
 #include "replay/checkpoint.hpp"
+#include "replay/migrate.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -12,12 +13,13 @@ namespace {
 
 constexpr std::string_view usage =
     "Usage: thermal-replay PLAN --output DIRECTORY [--stop-after PHASE]\n"
-    "                      [--resume CHECKPOINT] [--peak-rss]\n";
+    "                      [--resume CHECKPOINT] [--migrate PLAN] [--peak-rss]\n";
 
 struct Options {
     std::filesystem::path plan;
     std::filesystem::path output;
     std::optional<std::filesystem::path> resume;
+    std::optional<std::filesystem::path> migrate;
     std::optional<std::string> stop;
     bool peak_rss{};
 };
@@ -34,7 +36,8 @@ Options parse_arguments(int argc, char** argv) {
             options.peak_rss = true;
             continue;
         }
-        if (flag != "--output" && flag != "--resume" && flag != "--stop-after") {
+        if (flag != "--output" && flag != "--resume" && flag != "--stop-after" &&
+            flag != "--migrate") {
             throw std::invalid_argument("unknown or repeated option: " + std::string(flag));
         }
         if (++i == argc || argv[i][0] == '\0' || std::string_view(argv[i]).substr(0, 2) == "--") {
@@ -44,6 +47,8 @@ Options parse_arguments(int argc, char** argv) {
             options.output = argv[i];
         } else if (flag == "--resume" && !options.resume) {
             options.resume = argv[i];
+        } else if (flag == "--migrate" && !options.migrate) {
+            options.migrate = argv[i];
         } else if (flag == "--stop-after" && !options.stop) {
             options.stop = argv[i];
         } else {
@@ -52,6 +57,9 @@ Options parse_arguments(int argc, char** argv) {
     }
     if (options.output.empty()) {
         throw std::invalid_argument("--output is required");
+    }
+    if (options.migrate && !options.resume) {
+        throw std::invalid_argument("--migrate requires --resume");
     }
     return options;
 }
@@ -77,7 +85,19 @@ std::optional<long long> peak_rss_kib() {
 int execute(const Options& options) {
     const auto plan = thermal::load_plan(options.plan);
     const auto mesh = thermal::build_mesh(plan);
-    auto state = options.resume ? thermal::load_checkpoint(*options.resume, plan, mesh) : thermal::start(plan);
+    thermal::ReplayState state;
+    if (options.migrate) {
+        // The checkpoint belongs to the previous plan; validate it there,
+        // remap the field onto the new grid, then continue on the new plan.
+        const auto before = thermal::load_plan(*options.migrate);
+        const auto before_mesh = thermal::build_mesh(before);
+        auto prior = thermal::load_checkpoint(*options.resume, before, before_mesh);
+        state = thermal::migrate_state(before, before_mesh, std::move(prior), plan, mesh);
+    } else if (options.resume) {
+        state = thermal::load_checkpoint(*options.resume, plan, mesh);
+    } else {
+        state = thermal::start(plan);
+    }
     const auto end = options.stop ? thermal::find_stop(plan, *options.stop) : plan.phases.size();
     thermal::replay_until(plan, mesh, state, end);
     thermal::publish_bundle(options.output, plan, state);

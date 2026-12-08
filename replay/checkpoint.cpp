@@ -111,8 +111,22 @@ void write_checkpoint(std::ostream& output, const Plan& plan, const ReplayState&
     std::ostringstream body;
     body.imbue(std::locale::classic());
     body << std::setprecision(std::numeric_limits<double>::max_digits10);
-    body << "thermal-checkpoint 1\nplan " << hex(plan.identity) << "\ncursor "
-         << state.next_phase << "\nfield " << state.field.size() << '\n';
+    body << "thermal-checkpoint " << (state.migrations.empty() ? 1 : 2) << "\nplan "
+         << hex(plan.identity) << "\ncursor " << state.next_phase << '\n';
+    for (const auto& migration : state.migrations) {
+        body << "migration " << hex(migration.from_identity) << ' ' << migration.from_nx << ' '
+             << migration.from_ny << ' ' << migration.phases << '\n';
+        body << "target";
+        for (const auto value : migration.zone_target) {
+            body << ' ' << value;
+        }
+        body << "\nerror";
+        for (const auto value : migration.zone_error) {
+            body << ' ' << value;
+        }
+        body << '\n';
+    }
+    body << "field " << state.field.size() << '\n';
     for (auto temperature : state.field) {
         body << temperature << '\n';
     }
@@ -140,7 +154,7 @@ ReplayState read_checkpoint(std::istream& input, const Plan& plan, const Mesh& m
     unsigned version{};
     require(body, "thermal-checkpoint");
     read_values(body, version);
-    if (version != 1) {
+    if (version != 1 && version != 2) {
         throw std::runtime_error("unsupported checkpoint version");
     }
     require(body, "plan");
@@ -153,7 +167,40 @@ ReplayState read_checkpoint(std::istream& input, const Plan& plan, const Mesh& m
     ReplayState state;
     require(body, "cursor");
     read_values(body, state.next_phase);
-    require(body, "field");
+    if (version == 2) {
+        std::string word;
+        while (body >> word) {
+            if (word == "field") {
+                break;
+            }
+            if (word != "migration") {
+                throw std::runtime_error("expected checkpoint record field");
+            }
+            Migration migration;
+            std::string from;
+            read_values(body, from, migration.from_nx, migration.from_ny, migration.phases);
+            migration.from_identity = parse_hex(from);
+            require(body, "target");
+            migration.zone_target.resize(plan.zones.size());
+            for (auto& value : migration.zone_target) {
+                read_values(body, value);
+            }
+            require(body, "error");
+            migration.zone_error.resize(plan.zones.size());
+            for (auto& value : migration.zone_error) {
+                read_values(body, value);
+            }
+            state.migrations.push_back(std::move(migration));
+        }
+        if (!body) {
+            throw std::runtime_error("expected checkpoint record field");
+        }
+        if (state.migrations.empty()) {
+            throw std::runtime_error("checkpoint version 2 requires a migration record");
+        }
+    } else {
+        require(body, "field");
+    }
     std::size_t count{};
     read_values(body, count);
     if (state.next_phase > plan.phases.size() || count != plan.grid.size()) {
@@ -171,7 +218,7 @@ ReplayState read_checkpoint(std::istream& input, const Plan& plan, const Mesh& m
     if (body >> unexpected) {
         throw std::runtime_error("unexpected checkpoint contents");
     }
-    validate_history(plan, mesh, state.field, state.next_phase, state.history);
+    validate_history(plan, mesh, state.field, state.next_phase, state.history, state.migrations);
     return state;
 }
 

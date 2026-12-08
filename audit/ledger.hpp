@@ -36,6 +36,18 @@ struct PhaseSummary {
     std::vector<double> patch_heat;
 };
 
+// Audit record of one grid switch. The leading `phases` history frames were
+// computed on the previous grid and keep that grid's interpretation; they are
+// never re-validated against the new grid.
+struct Migration {
+    std::uint64_t from_identity{};
+    std::size_t from_nx{};
+    std::size_t from_ny{};
+    std::size_t phases{};
+    std::vector<double> zone_target;  // per-zone inventory of the pre-migration field (J)
+    std::vector<double> zone_error;   // per-zone inventory residual left by the remap (J)
+};
+
 bool balances(const HeatBalance& tally) noexcept;
 std::vector<double> zone_inventory(const Plan& plan, const Mesh& mesh, const std::vector<double>& field);
 PhaseSummary open_phase(const Plan& plan, const Mesh& mesh, Tick begin, const std::vector<double>& field);
@@ -43,6 +55,7 @@ void record_step(const Plan& plan, const Mesh& mesh, const Loads& loads, Tick en
                  const std::vector<double>& old, const StepResult& result, PhaseSummary& phase);
 void validate_completed_phase(const Plan& plan, std::size_t index, const PhaseSummary& frame);
 void validate_history(const Plan& plan, const Mesh& mesh, const std::vector<double>& field,
-                      std::size_t next_phase, const std::vector<PhaseSummary>& history);
+                      std::size_t next_phase, const std::vector<PhaseSummary>& history,
+                      const std::vector<Migration>& migrations);
 
 }

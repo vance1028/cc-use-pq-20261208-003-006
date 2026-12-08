@@ -22,6 +22,7 @@ add_library(thermal
     audit/ledger.cpp
     audit/report.cpp
     replay/checkpoint.cpp
+    replay/migrate.cpp
     replay/run.cpp)
 target_include_directories(thermal PUBLIC ${PROJECT_SOURCE_DIR})
 add_executable(thermal-replay app/main.cpp)
@@ -38,9 +39,18 @@ if(BUILD_TESTING)
     add_executable(replay-tests tests/replay_tests.cpp)
     target_link_libraries(replay-tests PRIVATE thermal)
     add_test(NAME replay-ledger COMMAND replay-tests)
+    add_executable(migrate-tests tests/migrate_tests.cpp)
+    target_link_libraries(migrate-tests PRIVATE thermal)
+    add_test(NAME grid-migration COMMAND migrate-tests)
     add_test(NAME cli-resume COMMAND ${CMAKE_COMMAND}
         -DPROGRAM=$<TARGET_FILE:thermal-replay>
         -DCASE=${PROJECT_SOURCE_DIR}/fixtures/rack.plan
         -DROOT=${CMAKE_CURRENT_BINARY_DIR}/cli-output
         -P ${PROJECT_SOURCE_DIR}/tests/cli.cmake)
+    add_test(NAME cli-migrate COMMAND ${CMAKE_COMMAND}
+        -DPROGRAM=$<TARGET_FILE:thermal-replay>
+        -DCOARSE=${PROJECT_SOURCE_DIR}/fixtures/rack.plan
+        -DFINE=${PROJECT_SOURCE_DIR}/fixtures/rack-fine.plan
+        -DROOT=${CMAKE_CURRENT_BINARY_DIR}/migrate-output
+        -P ${PROJECT_SOURCE_DIR}/tests/migrate.cmake)
 endif()

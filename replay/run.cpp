@@ -7,7 +7,7 @@
 namespace thermal {
 
 ReplayState start(const Plan& plan) {
-    return {0, initial_field(plan), {}};
+    return {0, initial_field(plan), {}, {}};
 }
 
 std::size_t find_stop(const Plan& plan, const std::string& phase) {
@@ -20,7 +20,7 @@ std::size_t find_stop(const Plan& plan, const std::string& phase) {
 }
 
 void replay_until(const Plan& plan, const Mesh& mesh, ReplayState& state, std::size_t stop_after) {
-    validate_history(plan, mesh, state.field, state.next_phase, state.history);
+    validate_history(plan, mesh, state.field, state.next_phase, state.history, state.migrations);
     if (stop_after < state.next_phase || stop_after > plan.phases.size()) {
         throw std::runtime_error("stop phase precedes the checkpoint or is outside the calendar");
     }
@@ -51,7 +51,17 @@ void replay_until(const Plan& plan, const Mesh& mesh, ReplayState& state, std::s
         state.field = std::move(field);
         ++state.next_phase;
     }
-    validate_history(plan, mesh, state.field, state.next_phase, state.history);
+    validate_history(plan, mesh, state.field, state.next_phase, state.history, state.migrations);
+}
+
+std::pair<std::size_t, std::size_t> frame_grid(const ReplayState& state, const Grid& current,
+                                               std::size_t phase) {
+    for (const auto& migration : state.migrations) {
+        if (phase < migration.phases) {
+            return {migration.from_nx, migration.from_ny};
+        }
+    }
+    return {current.nx, current.ny};
 }
 
 }

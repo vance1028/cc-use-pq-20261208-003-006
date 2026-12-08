@@ -91,16 +91,18 @@ void check_totals(const PhaseSummary& phase) {
     }
 }
 
-void validate_zone(const Plan& plan, const PhaseSummary& frame, std::size_t id, std::size_t cells) {
+void validate_zone(const Plan& plan, const PhaseSummary& frame, std::size_t id,
+                   std::size_t index_bound, std::size_t exposure_cells, bool locate) {
     const auto& zone = frame.zones[id];
     const auto scheduled = [&](Tick clock) {
         return clock >= frame.begin && clock <= frame.end &&
                (clock == frame.end || (clock - frame.begin) % plan.step == 0);
     };
     if (!std::isfinite(zone.maximum) || zone.maximum <= 0 ||
-        zone.hottest_cell >= plan.grid.size() || plan.cell_zones[zone.hottest_cell] != id ||
+        zone.hottest_cell >= index_bound ||
+        (locate && plan.cell_zones[zone.hottest_cell] != id) ||
         !scheduled(zone.maximum_at) || (zone.first_over != -1 && !scheduled(zone.first_over)) ||
-        zone.cell_ms_over > cells * static_cast<std::uint64_t>(frame.end - frame.begin)) {
+        zone.cell_ms_over > exposure_cells * static_cast<std::uint64_t>(frame.end - frame.begin)) {
         throw std::runtime_error("invalid historical temperature or exposure");
     }
     const auto limit = plan.zones[id].limit;
@@ -218,7 +220,9 @@ void record_step(const Plan& plan, const Mesh& mesh, const Loads& loads, Tick en
     phase.max_residual = std::max(phase.max_residual, result.residual_watts);
 }
 
-void validate_completed_phase(const Plan& plan, std::size_t index, const PhaseSummary& frame) {
+namespace {
+
+void check_frame_header(const Plan& plan, std::size_t index, const PhaseSummary& frame) {
     const auto& phase = plan.phases.at(index);
     const auto duration = phase.duration;
     const auto steps = static_cast<std::uint64_t>((duration + plan.step - 1) / plan.step);
@@ -228,11 +232,19 @@ void validate_completed_phase(const Plan& plan, std::size_t index, const PhaseSu
         frame.patch_heat.size() != plan.patches.size()) {
         throw std::runtime_error("invalid completed phase in history");
     }
+}
+
+}
+
+void validate_completed_phase(const Plan& plan, std::size_t index, const PhaseSummary& frame) {
+    check_frame_header(plan, index, frame);
+    const auto& phase = plan.phases.at(index);
+    const auto duration = phase.duration;
     check_totals(frame);
     for (std::size_t z = 0; z < plan.zones.size(); ++z) {
         const auto& bounds = plan.zones[z];
         const auto cells = (bounds.x1 - bounds.x0) * (bounds.y1 - bounds.y0);
-        validate_zone(plan, frame, z, cells);
+        validate_zone(plan, frame, z, plan.grid.size(), cells, true);
         const double expected = phase.sources[z] * plan.grid.volume() *
                                 static_cast<double>(cells) * seconds(duration);
         verify_inventory(frame.zones[z].heat.generated, expected);
@@ -242,8 +254,37 @@ void validate_completed_phase(const Plan& plan, std::size_t index, const PhaseSu
     }
 }
 
+namespace {
+
+// Frames recorded before a grid migration are checked only against quantities
+// that do not depend on the current grid: the shared calendar, the internal
+// energy closure, and the recorded era grid dimensions. They are never
+// re-interpreted through the current plan's cells.
+void validate_frozen_phase(const Plan& plan, std::size_t index, const PhaseSummary& frame,
+                           std::size_t era_nx, std::size_t era_ny) {
+    check_frame_header(plan, index, frame);
+    check_totals(frame);
+    const auto era_cells = era_nx * era_ny;
+    for (std::size_t z = 0; z < plan.zones.size(); ++z) {
+        validate_zone(plan, frame, z, era_cells, era_cells, false);
+    }
+}
+
+std::pair<std::size_t, std::size_t> era_grid(const std::vector<Migration>& migrations,
+                                             std::size_t phase) {
+    for (const auto& migration : migrations) {
+        if (phase < migration.phases) {
+            return {migration.from_nx, migration.from_ny};
+        }
+    }
+    return {0, 0};
+}
+
+}
+
 void validate_history(const Plan& plan, const Mesh& mesh, const std::vector<double>& field,
-                      std::size_t next_phase, const std::vector<PhaseSummary>& history) {
+                      std::size_t next_phase, const std::vector<PhaseSummary>& history,
+                      const std::vector<Migration>& migrations) {
     if (history.size() != next_phase || next_phase > plan.phases.size() || field.size() != plan.grid.size()) {
         throw std::runtime_error("history and phase cursor disagree");
     }
@@ -252,10 +293,32 @@ void validate_history(const Plan& plan, const Mesh& mesh, const std::vector<doub
             throw std::runtime_error("invalid checkpoint temperature");
         }
     }
+    std::size_t frozen = 0;
+    for (const auto& migration : migrations) {
+        const auto& target = migration.zone_target;
+        const auto& error = migration.zone_error;
+        if (migration.from_nx == 0 || migration.from_ny == 0 ||
+            migration.from_nx > max_cells / migration.from_ny ||
+            migration.phases < frozen || migration.phases > next_phase ||
+            target.size() != plan.zones.size() || error.size() != plan.zones.size()) {
+            throw std::runtime_error("invalid migration record in history");
+        }
+        for (std::size_t z = 0; z < target.size(); ++z) {
+            if (!std::isfinite(target[z]) || !std::isfinite(error[z]) || error[z] < 0) {
+                throw std::runtime_error("invalid migration record in history");
+            }
+        }
+        frozen = migration.phases;
+    }
     auto prior = zone_inventory(plan, mesh, initial_field(plan));
     for (std::size_t p = 0; p < next_phase; ++p) {
         const auto& frame = history[p];
-        validate_completed_phase(plan, p, frame);
+        if (p < frozen) {
+            const auto era = era_grid(migrations, p);
+            validate_frozen_phase(plan, p, frame, era.first, era.second);
+        } else {
+            validate_completed_phase(plan, p, frame);
+        }
         for (std::size_t z = 0; z < plan.zones.size(); ++z) {
             verify_inventory(frame.zones[z].heat.start, prior[z]);
             prior[z] = frame.zones[z].heat.end;
@@ -268,7 +331,9 @@ void validate_history(const Plan& plan, const Mesh& mesh, const std::vector<doub
     if (history.empty() && field != initial_field(plan)) {
         throw std::runtime_error("noninitial field at beginning of calendar");
     }
-    if (!history.empty()) {
+    // The terminal sample check reads the field on the same grid as the last
+    // recorded phase; a remapped field belongs to a newer grid.
+    if (!history.empty() && frozen < history.size()) {
         verify_terminal_sample(plan, field, history.back());
     }
 }
